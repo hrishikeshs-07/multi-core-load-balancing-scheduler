@@ -26,3 +26,8 @@ This project implements a scheduler that dynamically distributes processes acros
 ## 💻 Technologies Used
 - Java (or Python — update if needed)
 - Basic Data Structures (Arrays / Lists)
+
+## 🚀 Future Improvements
+- Priority-based scheduling
+- Real-time load monitoring visualization
+- Integration with OS-level scheduling
