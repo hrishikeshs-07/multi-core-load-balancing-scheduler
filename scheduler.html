@@ -1,0 +1,1242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Multi-Core Load Balancing Scheduler</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Space+Grotesk:wght@300;400;500;600&display=swap');
+
+  :root {
+    --bg: #0a0c10;
+    --surface: #111318;
+    --surface2: #181b22;
+    --border: #1e2330;
+    --border2: #252b3a;
+    --accent: #00d4ff;
+    --accent2: #7c3aed;
+    --green: #00e676;
+    --amber: #ffab00;
+    --red: #ff5252;
+    --text: #e8eaf0;
+    --muted: #6b7280;
+    --dim: #3a3f52;
+    --font-mono: 'JetBrains Mono', monospace;
+    --font-sans: 'Space Grotesk', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Scanline overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.08) 2px,
+      rgba(0,0,0,0.08) 4px
+    );
+    pointer-events: none;
+    z-index: 1000;
+  }
+
+  header {
+    padding: 20px 28px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface);
+  }
+
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .logo-mark {
+    width: 36px; height: 36px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 14px;
+    color: #fff;
+    letter-spacing: -1px;
+  }
+
+  .app-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+  }
+
+  .app-subtitle {
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    margin-top: 1px;
+  }
+
+  .header-status {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .status-dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    animation: pulse 2s ease infinite;
+  }
+
+  .status-dot.idle { background: var(--muted); animation: none; }
+  .status-dot.warning { background: var(--amber); }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,230,118,0.4); }
+    50% { opacity: 0.8; box-shadow: 0 0 0 4px rgba(0,230,118,0); }
+  }
+
+  #clock-display {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  /* Main layout */
+  .app-body {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    height: calc(100vh - 65px);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sidebar-section {
+    padding: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sidebar-section:last-child { border-bottom: none; }
+
+  .section-label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 12px;
+  }
+
+  /* Controls */
+  .control-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+
+  .ctrl-label {
+    font-size: 12px;
+    color: var(--text);
+    font-weight: 400;
+  }
+
+  .ctrl-val {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 500;
+    min-width: 24px;
+    text-align: right;
+  }
+
+  input[type=range] {
+    -webkit-appearance: none;
+    width: 100%;
+    height: 3px;
+    background: var(--border2);
+    border-radius: 2px;
+    margin: 4px 0 10px;
+    cursor: pointer;
+  }
+
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--bg);
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(0,212,255,0.4);
+  }
+
+  select {
+    width: 100%;
+    background: var(--surface2);
+    border: 1px solid var(--border2);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin-bottom: 10px;
+    outline: none;
+  }
+
+  select:focus { border-color: var(--accent); }
+
+  /* Buttons */
+  .btn-group { display: flex; gap: 6px; margin-top: 4px; }
+
+  .btn {
+    flex: 1;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border2);
+    background: var(--surface2);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+    text-align: center;
+  }
+
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .btn.primary {
+    background: rgba(0,212,255,0.1);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .btn.primary:hover { background: rgba(0,212,255,0.2); }
+
+  .btn.danger {
+    background: rgba(255,82,82,0.08);
+    border-color: rgba(255,82,82,0.4);
+    color: var(--red);
+  }
+
+  .btn.danger:hover { background: rgba(255,82,82,0.15); }
+
+  .btn.success {
+    background: rgba(0,230,118,0.08);
+    border-color: rgba(0,230,118,0.4);
+    color: var(--green);
+  }
+
+  /* Queue display */
+  .global-queue {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+
+  .queue-task {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    animation: slideIn 0.2s ease;
+  }
+
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .task-dot {
+    width: 8px; height: 8px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+
+  .task-name { color: var(--text); font-weight: 500; flex: 1; }
+  .task-info { color: var(--muted); font-size: 10px; }
+
+  /* Metrics summary */
+  .metric-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .metric-card {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+
+  .metric-label {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    margin-bottom: 3px;
+  }
+
+  .metric-value {
+    font-size: 18px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    color: var(--accent);
+  }
+
+  .metric-unit {
+    font-size: 10px;
+    color: var(--muted);
+    margin-left: 2px;
+  }
+
+  /* Log */
+  .log-entries {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 130px;
+    overflow-y: auto;
+  }
+
+  .log-entry {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    animation: fadeIn 0.15s ease;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; } to { opacity: 1; }
+  }
+
+  .log-time { color: var(--dim); min-width: 42px; }
+  .log-msg { color: var(--muted); line-height: 1.5; }
+  .log-msg.admit { color: var(--green); }
+  .log-msg.done { color: var(--accent); }
+  .log-msg.steal { color: var(--amber); }
+  .log-msg.starve { color: var(--red); }
+
+  /* Main panel */
+  .main-panel {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Core grid */
+  .cores-container {
+    padding: 20px;
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .cores-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 12px;
+  }
+
+  /* Core card */
+  .core-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    transition: border-color 0.2s;
+  }
+
+  .core-card.busy { border-color: rgba(0,212,255,0.3); }
+  .core-card.overloaded { border-color: rgba(255,82,82,0.4); }
+
+  .core-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    background: var(--surface2);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .core-id {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .core-badge {
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-weight: 400;
+  }
+
+  .badge-idle { background: rgba(107,114,128,0.2); color: var(--muted); }
+  .badge-busy { background: rgba(0,212,255,0.15); color: var(--accent); }
+  .badge-hot { background: rgba(255,82,82,0.15); color: var(--red); }
+
+  .core-util-label {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  /* Utilization bar */
+  .util-bar-track {
+    height: 4px;
+    background: var(--border);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .util-bar-fill {
+    height: 100%;
+    border-radius: 0;
+    transition: width 0.4s ease, background 0.3s;
+    background: var(--accent);
+  }
+
+  /* Core body */
+  .core-body { padding: 12px 14px; }
+
+  .current-task-label {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    margin-bottom: 6px;
+    letter-spacing: 0.5px;
+  }
+
+  .current-task-display {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--surface2);
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    margin-bottom: 10px;
+    min-height: 36px;
+  }
+
+  .running-task-name {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    flex: 1;
+  }
+
+  .progress-track {
+    height: 3px;
+    background: var(--border2);
+    border-radius: 2px;
+    overflow: hidden;
+    margin-top: 5px;
+  }
+
+  .progress-fill {
+    height: 100%;
+    border-radius: 2px;
+    transition: width 0.3s linear;
+  }
+
+  /* Queue in core */
+  .core-queue-label {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    margin-bottom: 5px;
+  }
+
+  .core-queue-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: 22px;
+  }
+
+  .queue-chip {
+    padding: 2px 7px;
+    border-radius: 3px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    border: 1px solid;
+  }
+
+  /* Gantt section */
+  .gantt-section {
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    padding: 14px 20px;
+  }
+
+  .gantt-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+
+  .gantt-title {
+    font-size: 11px;
+    font-family: var(--font-mono);
+    color: var(--muted);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+
+  #ganttCanvas {
+    display: block;
+    width: 100%;
+    border-radius: 4px;
+  }
+
+  /* Scrollbars */
+  ::-webkit-scrollbar { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+  /* Algorithm badge */
+  .algo-badge {
+    display: inline-block;
+    padding: 3px 8px;
+    background: rgba(124,58,237,0.15);
+    border: 1px solid rgba(124,58,237,0.3);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: #a78bfa;
+    margin-top: 6px;
+  }
+
+  .starvation-warning {
+    padding: 5px 8px;
+    background: rgba(255,82,82,0.1);
+    border: 1px solid rgba(255,82,82,0.3);
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--red);
+    margin-bottom: 8px;
+    display: none;
+  }
+
+  .starvation-warning.visible { display: block; }
+
+  .tick-counter {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-left">
+    <div class="logo-mark">MC</div>
+    <div>
+      <div class="app-title">Multi-Core Load Balancing Scheduler</div>
+      <div class="app-subtitle">process scheduling simulator v2.0</div>
+    </div>
+  </div>
+  <div class="header-status">
+    <div class="status-pill">
+      <div class="status-dot" id="runDot"></div>
+      <span id="runStatus">IDLE</span>
+    </div>
+    <div id="clock-display">T = 0</div>
+  </div>
+</header>
+
+<div class="app-body">
+
+  <!-- Sidebar -->
+  <div class="sidebar">
+
+    <div class="sidebar-section">
+      <div class="section-label">Configuration</div>
+
+      <div class="control-row">
+        <span class="ctrl-label">CPU Cores</span>
+        <span class="ctrl-val" id="coresVal">4</span>
+      </div>
+      <input type="range" id="coresSlider" min="2" max="8" value="4" step="1">
+
+      <div class="control-row">
+        <span class="ctrl-label">Time Quantum</span>
+        <span class="ctrl-val" id="quantumVal">3</span>
+      </div>
+      <input type="range" id="quantumSlider" min="1" max="8" value="3" step="1">
+
+      <div class="control-row">
+        <span class="ctrl-label">Spawn Rate</span>
+        <span class="ctrl-val" id="rateVal">2s</span>
+      </div>
+      <input type="range" id="rateSlider" min="1" max="6" value="2" step="1">
+
+      <div class="control-row">
+        <span class="ctrl-label">Simulation Speed</span>
+        <span class="ctrl-val" id="speedVal">1x</span>
+      </div>
+      <input type="range" id="speedSlider" min="1" max="5" value="2" step="1">
+
+      <div style="margin-top:4px">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:5px">Algorithm</div>
+        <select id="algoSelect">
+          <option value="ll">Least Loaded Core</option>
+          <option value="rr">Round Robin</option>
+          <option value="ws">Work Stealing</option>
+          <option value="wrr">Weighted Round Robin</option>
+          <option value="pri">Priority Scheduling</option>
+        </select>
+        <div class="algo-badge" id="algoBadge">LEAST LOADED</div>
+      </div>
+
+      <div class="btn-group" style="margin-top:12px">
+        <button class="btn primary" id="startBtn" onclick="startSim()">Start</button>
+        <button class="btn" id="pauseBtn" onclick="pauseSim()">Pause</button>
+        <button class="btn danger" onclick="resetSim()">Reset</button>
+      </div>
+      <div class="btn-group" style="margin-top:6px">
+        <button class="btn success" onclick="injectTask()">+ Inject Task</button>
+        <button class="btn" onclick="injectBurst()">+ Burst (5)</button>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="section-label">Global Queue (<span id="queueCount">0</span>)</div>
+      <div class="starvation-warning" id="starvWarn">Starvation detected!</div>
+      <div class="global-queue" id="globalQueue">
+        <div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);padding:4px 0">Queue empty</div>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="section-label">Metrics</div>
+      <div class="metric-grid">
+        <div class="metric-card">
+          <div class="metric-label">COMPLETED</div>
+          <div class="metric-value"><span id="mCompleted">0</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">THROUGHPUT</div>
+          <div class="metric-value"><span id="mThroughput">0.0</span><span class="metric-unit">t/s</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">AVG WAIT</div>
+          <div class="metric-value"><span id="mWait">0</span><span class="metric-unit">t</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">IMBALANCE</div>
+          <div class="metric-value" id="mImbalance" style="color:var(--green)">0%</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-section" style="flex:1">
+      <div class="section-label">Event Log</div>
+      <div class="log-entries" id="logEntries">
+        <div class="log-entry">
+          <span class="log-time">00:00</span>
+          <span class="log-msg">Scheduler initialized</span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Main panel -->
+  <div class="main-panel">
+    <div class="cores-container">
+      <div class="cores-grid" id="coresGrid"></div>
+    </div>
+
+    <div class="gantt-section">
+      <div class="gantt-header">
+        <span class="gantt-title">Gantt Timeline</span>
+        <span class="tick-counter">Tick: <span id="ganttTick">0</span></span>
+      </div>
+      <canvas id="ganttCanvas" height="120"></canvas>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ─── State ───────────────────────────────────────────────────
+let NUM_CORES = 4;
+let QUANTUM = 3;
+let SPAWN_RATE = 2000; // ms
+let SIM_SPEED = 2;
+let ALGORITHM = 'll';
+
+let clock = 0;
+let running = false;
+let paused = false;
+let taskIdCounter = 0;
+let completedCount = 0;
+let totalWait = 0;
+let simInterval = null;
+let spawnInterval = null;
+
+const TICK_MS = () => Math.max(100, 600 / SIM_SPEED);
+
+let cores = [];       // [{id, queue:[], current:null, sliceLeft:0, busyTicks:0, totalTicks:0, utilHistory:[]}]
+let globalQueue = []; // waiting tasks
+let ganttLog = [];    // [{coreId, taskId, color, start, end}]
+let logEntries = [];
+let completedTasks = [];
+
+// ─── Colors ──────────────────────────────────────────────────
+const PALETTE = [
+  '#00d4ff','#7c3aed','#00e676','#ffab00','#ff5252',
+  '#e91e8c','#00bcd4','#8bc34a','#ff9800','#f44336',
+  '#9c27b0','#3f51b5','#009688','#ff5722','#607d8b'
+];
+
+function taskColor(tid) { return PALETTE[tid % PALETTE.length]; }
+
+// ─── Task factory ────────────────────────────────────────────
+function makeTask() {
+  const id = taskIdCounter++;
+  return {
+    id, name: `P${String(id).padStart(2,'0')}`,
+    burst: 2 + Math.floor(Math.random() * 12),
+    remaining: 0,
+    priority: 1 + Math.floor(Math.random() * 5),
+    arrived: clock,
+    started: -1,
+    finished: -1,
+    color: taskColor(id)
+  };
+}
+
+// ─── Init cores ──────────────────────────────────────────────
+function initCores() {
+  cores = Array.from({ length: NUM_CORES }, (_, i) => ({
+    id: i, queue: [], current: null,
+    sliceLeft: 0, busyTicks: 0, totalTicks: 0,
+    utilHistory: []
+  }));
+}
+
+// ─── Scheduling algorithms ───────────────────────────────────
+function assignTask(task) {
+  const algo = ALGORITHM;
+  let targetCore;
+
+  if (algo === 'rr') {
+    targetCore = cores[task.id % NUM_CORES];
+  } else if (algo === 'll') {
+    targetCore = cores.reduce((a, b) =>
+      (a.queue.length + (a.current ? 1 : 0)) <= (b.queue.length + (b.current ? 1 : 0)) ? a : b);
+  } else if (algo === 'ws' || algo === 'wrr') {
+    targetCore = cores.reduce((a, b) =>
+      (a.queue.length + (a.current ? 1 : 0)) <= (b.queue.length + (b.current ? 1 : 0)) ? a : b);
+  } else if (algo === 'pri') {
+    targetCore = cores.reduce((a, b) =>
+      (a.queue.length + (a.current ? 1 : 0)) <= (b.queue.length + (b.current ? 1 : 0)) ? a : b);
+  }
+
+  targetCore.queue.push(task);
+  addLog(`${task.name} → Core${targetCore.id} (burst=${task.burst}, pri=${task.priority})`, 'admit');
+}
+
+function workSteal() {
+  for (const core of cores) {
+    if (!core.current && core.queue.length === 0) {
+      const busiest = cores.reduce((a, b) => a.queue.length > b.queue.length ? a : b);
+      if (busiest.id !== core.id && busiest.queue.length > 1) {
+        // Sort busiest queue by priority for smarter stealing
+        busiest.queue.sort((a, b) => a.priority - b.priority);
+        const stolen = busiest.queue.shift();
+        core.queue.push(stolen);
+        addLog(`Core${core.id} stole ${stolen.name} from Core${busiest.id}`, 'steal');
+      }
+    }
+  }
+}
+
+// ─── Simulation tick ─────────────────────────────────────────
+function tick() {
+  clock++;
+
+  // Drain global queue → assign
+  while (globalQueue.length > 0) {
+    const t = globalQueue.shift();
+    t.remaining = t.burst;
+    assignTask(t);
+  }
+
+  // Work stealing
+  if (ALGORITHM === 'ws') workSteal();
+
+  // Priority re-sort queues
+  if (ALGORITHM === 'pri' || ALGORITHM === 'wrr') {
+    for (const core of cores) {
+      core.queue.sort((a, b) => {
+        if (ALGORITHM === 'pri') return b.priority - a.priority;
+        return b.priority - a.priority;
+      });
+    }
+  }
+
+  // Tick each core
+  for (const core of cores) {
+    core.totalTicks++;
+
+    // Pick next task if idle
+    if (!core.current && core.queue.length > 0) {
+      core.current = core.queue.shift();
+      core.sliceLeft = ALGORITHM === 'wrr'
+        ? QUANTUM * core.current.priority
+        : QUANTUM;
+      if (core.current.started < 0) core.current.started = clock;
+    }
+
+    if (core.current) {
+      core.busyTicks++;
+      core.current.remaining--;
+      core.sliceLeft--;
+
+      // Gantt
+      const last = ganttLog[ganttLog.length - 1];
+      if (last && last.coreId === core.id && last.taskId === core.current.id && last.end === clock - 1) {
+        last.end = clock;
+      } else {
+        ganttLog.push({ coreId: core.id, taskId: core.current.id, name: core.current.name, color: core.current.color, start: clock - 1, end: clock });
+      }
+
+      if (core.current.remaining <= 0) {
+        core.current.finished = clock;
+        const wait = Math.max(0, (core.current.started - core.current.arrived));
+        totalWait += wait;
+        completedCount++;
+        completedTasks.push(core.current);
+        addLog(`${core.current.name} DONE on Core${core.id} (wait=${wait}t)`, 'done');
+        core.current = null;
+        core.sliceLeft = 0;
+      } else if (core.sliceLeft <= 0) {
+        // Preempt
+        core.queue.push(core.current);
+        core.current = null;
+        core.sliceLeft = 0;
+      }
+    }
+
+    // Utilization history (last 20 ticks)
+    core.utilHistory.push(core.current ? 1 : 0);
+    if (core.utilHistory.length > 20) core.utilHistory.shift();
+  }
+
+  // Starvation check: any queued task waiting > 15 ticks
+  let starvDetected = false;
+  for (const core of cores) {
+    for (const t of core.queue) {
+      if (clock - t.arrived > 15) { starvDetected = true; break; }
+    }
+  }
+  document.getElementById('starvWarn').classList.toggle('visible', starvDetected);
+  if (starvDetected) addLog('Starvation risk detected — consider boosting priority', 'starve');
+
+  updateUI();
+}
+
+// ─── UI Rendering ────────────────────────────────────────────
+function buildCoreCards() {
+  const grid = document.getElementById('coresGrid');
+  grid.innerHTML = '';
+  for (const core of cores) {
+    const card = document.createElement('div');
+    card.className = 'core-card';
+    card.id = `core-card-${core.id}`;
+    card.innerHTML = `
+      <div class="core-header">
+        <div class="core-id">
+          Core <span style="color:var(--accent)">${core.id}</span>
+          <span class="core-badge badge-idle" id="core-badge-${core.id}">IDLE</span>
+        </div>
+        <div class="core-util-label" id="core-util-${core.id}" style="color:var(--muted)">0%</div>
+      </div>
+      <div class="util-bar-track">
+        <div class="util-bar-fill" id="core-bar-${core.id}" style="width:0%"></div>
+      </div>
+      <div class="core-body">
+        <div class="current-task-label">RUNNING</div>
+        <div class="current-task-display" id="core-running-${core.id}">
+          <span style="color:var(--muted);font-family:var(--font-mono);font-size:11px">— idle —</span>
+        </div>
+        <div class="core-queue-label">QUEUE (<span id="core-qlen-${core.id}">0</span>)</div>
+        <div class="core-queue-items" id="core-queue-${core.id}"></div>
+      </div>
+    `;
+    grid.appendChild(card);
+  }
+}
+
+function updateUI() {
+  // Clock
+  document.getElementById('clock-display').textContent = `T = ${clock}`;
+  document.getElementById('ganttTick').textContent = clock;
+
+  // Core cards
+  for (const core of cores) {
+    const util = core.totalTicks > 0
+      ? Math.round((core.busyTicks / core.totalTicks) * 100) : 0;
+
+    const card = document.getElementById(`core-card-${core.id}`);
+    const badge = document.getElementById(`core-badge-${core.id}`);
+    const utilEl = document.getElementById(`core-util-${core.id}`);
+    const bar = document.getElementById(`core-bar-${core.id}`);
+    const runEl = document.getElementById(`core-running-${core.id}`);
+    const queueEl = document.getElementById(`core-queue-${core.id}`);
+    const qlenEl = document.getElementById(`core-qlen-${core.id}`);
+
+    // Utilization bar color
+    const barColor = util > 80 ? 'var(--red)' : util > 50 ? 'var(--amber)' : 'var(--accent)';
+    bar.style.width = util + '%';
+    bar.style.background = barColor;
+    utilEl.textContent = util + '%';
+    utilEl.style.color = barColor;
+
+    // Badge
+    if (!core.current && core.queue.length === 0) {
+      badge.className = 'core-badge badge-idle'; badge.textContent = 'IDLE';
+      card.className = 'core-card';
+    } else if (util > 80) {
+      badge.className = 'core-badge badge-hot'; badge.textContent = 'HOT';
+      card.className = 'core-card overloaded';
+    } else {
+      badge.className = 'core-badge badge-busy'; badge.textContent = 'BUSY';
+      card.className = 'core-card busy';
+    }
+
+    // Running task
+    if (core.current) {
+      const t = core.current;
+      const pct = Math.round(((t.burst - t.remaining) / t.burst) * 100);
+      runEl.innerHTML = `
+        <div style="width:10px;height:10px;border-radius:2px;background:${t.color};flex-shrink:0"></div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="running-task-name" style="color:${t.color}">${t.name}</span>
+            <span style="font-family:var(--font-mono);font-size:10px;color:var(--muted)">${t.remaining}t left</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" style="width:${pct}%;background:${t.color}"></div>
+          </div>
+        </div>
+        <span style="font-family:var(--font-mono);font-size:10px;color:var(--muted)">pri${t.priority}</span>
+      `;
+    } else {
+      runEl.innerHTML = `<span style="color:var(--muted);font-family:var(--font-mono);font-size:11px">— idle —</span>`;
+    }
+
+    // Queue chips
+    qlenEl.textContent = core.queue.length;
+    queueEl.innerHTML = core.queue.length === 0
+      ? '<span style="font-family:var(--font-mono);font-size:10px;color:var(--dim)">empty</span>'
+      : core.queue.map(t => `
+          <span class="queue-chip" style="background:${t.color}18;border-color:${t.color}44;color:${t.color}">
+            ${t.name}
+          </span>`).join('');
+  }
+
+  // Global queue display
+  const gqEl = document.getElementById('globalQueue');
+  document.getElementById('queueCount').textContent = globalQueue.length;
+  if (globalQueue.length === 0) {
+    gqEl.innerHTML = `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);padding:4px 0">Queue empty</div>`;
+  } else {
+    gqEl.innerHTML = globalQueue.slice(0, 8).map(t => `
+      <div class="queue-task">
+        <div class="task-dot" style="background:${t.color}"></div>
+        <span class="task-name">${t.name}</span>
+        <span class="task-info">b=${t.burst} p=${t.priority}</span>
+      </div>`).join('');
+  }
+
+  // Metrics
+  document.getElementById('mCompleted').textContent = completedCount;
+  const throughput = clock > 0 ? (completedCount / clock * 10).toFixed(1) : '0.0';
+  document.getElementById('mThroughput').textContent = throughput;
+  const avgWait = completedCount > 0 ? Math.round(totalWait / completedCount) : 0;
+  document.getElementById('mWait').textContent = avgWait;
+
+  // Imbalance = stdev of utilizations
+  const utils = cores.map(c => c.totalTicks > 0 ? c.busyTicks / c.totalTicks : 0);
+  const mean = utils.reduce((a, b) => a + b, 0) / utils.length;
+  const stdev = Math.sqrt(utils.reduce((s, u) => s + (u - mean) ** 2, 0) / utils.length);
+  const imbalPct = Math.round(stdev * 100);
+  const imbalEl = document.getElementById('mImbalance');
+  imbalEl.textContent = imbalPct + '%';
+  imbalEl.style.color = imbalPct > 20 ? 'var(--red)' : imbalPct > 10 ? 'var(--amber)' : 'var(--green)';
+
+  // Draw Gantt
+  drawGantt();
+}
+
+// ─── Gantt ───────────────────────────────────────────────────
+function drawGantt() {
+  const canvas = document.getElementById('ganttCanvas');
+  const W = canvas.parentElement.clientWidth - 40;
+  canvas.width = W;
+  const ROW = 22, PAD = 4, LABEL = 48, MARGIN = 6;
+  const H = NUM_CORES * (ROW + PAD) + PAD + 16;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  const viewWidth = W - LABEL - MARGIN;
+  const windowTicks = Math.max(30, clock);
+  const pxPerTick = viewWidth / windowTicks;
+  const startTick = Math.max(0, clock - windowTicks);
+
+  // Core rows
+  ctx.font = '10px JetBrains Mono, monospace';
+  for (let ci = 0; ci < NUM_CORES; ci++) {
+    const y = PAD + ci * (ROW + PAD);
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    ctx.beginPath();
+    ctx.roundRect(LABEL, y, viewWidth, ROW, 3);
+    ctx.fill();
+    ctx.fillStyle = '#6b7280';
+    ctx.fillText(`C${ci}`, 4, y + ROW / 2 + 4);
+  }
+
+  // Gantt segments
+  for (const seg of ganttLog) {
+    if (seg.end < startTick || seg.start > clock) continue;
+    const ci = seg.coreId;
+    const y = PAD + ci * (ROW + PAD);
+    const x = LABEL + (seg.start - startTick) * pxPerTick;
+    const w = Math.max(2, (seg.end - seg.start) * pxPerTick - 1);
+    ctx.fillStyle = seg.color;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.roundRect(x, y + 2, w, ROW - 4, 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (w > 20) {
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.font = '9px JetBrains Mono, monospace';
+      ctx.fillText(seg.name, x + 3, y + ROW / 2 + 3);
+    }
+  }
+
+  // Tick marks
+  ctx.fillStyle = '#3a3f52';
+  ctx.font = '9px JetBrains Mono, monospace';
+  for (let t = startTick; t <= clock; t += 5) {
+    const x = LABEL + (t - startTick) * pxPerTick;
+    ctx.fillStyle = '#3a3f52';
+    ctx.fillRect(x, H - 14, 1, 6);
+    ctx.fillStyle = '#6b7280';
+    ctx.fillText(t, x - 4, H - 2);
+  }
+
+  // Now line
+  const nowX = LABEL + (clock - startTick) * pxPerTick;
+  ctx.strokeStyle = 'rgba(0,212,255,0.5)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(nowX, 0);
+  ctx.lineTo(nowX, H - 14);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+// ─── Log ─────────────────────────────────────────────────────
+let lastLogTime = 0;
+function addLog(msg, type = '') {
+  const mm = String(Math.floor(clock / 60)).padStart(2, '0');
+  const ss = String(clock % 60).padStart(2, '0');
+  const entry = { time: `${mm}:${ss}`, msg, type };
+  logEntries.unshift(entry);
+  if (logEntries.length > 60) logEntries.pop();
+
+  const el = document.getElementById('logEntries');
+  const div = document.createElement('div');
+  div.className = 'log-entry';
+  div.innerHTML = `<span class="log-time">${entry.time}</span><span class="log-msg ${type}">${msg}</span>`;
+  el.insertBefore(div, el.firstChild);
+  if (el.children.length > 40) el.removeChild(el.lastChild);
+}
+
+// ─── Simulation control ──────────────────────────────────────
+function startSim() {
+  if (running) return;
+  running = true; paused = false;
+  readConfig();
+  initCores();
+  buildCoreCards();
+  updateStatusDot(true);
+  document.getElementById('runStatus').textContent = 'RUNNING';
+  addLog('Simulation started — algorithm: ' + ALGORITHM.toUpperCase());
+
+  // Pre-populate some tasks
+  for (let i = 0; i < NUM_CORES + 1; i++) injectTask(true);
+
+  simInterval = setInterval(() => {
+    if (!paused) tick();
+  }, TICK_MS());
+
+  spawnInterval = setInterval(() => {
+    if (!paused) {
+      const t = makeTask();
+      globalQueue.push(t);
+      addLog(`${t.name} spawned (burst=${t.burst}, pri=${t.priority})`);
+    }
+  }, SPAWN_RATE);
+}
+
+function pauseSim() {
+  if (!running) return;
+  paused = !paused;
+  document.getElementById('pauseBtn').textContent = paused ? 'Resume' : 'Pause';
+  document.getElementById('runStatus').textContent = paused ? 'PAUSED' : 'RUNNING';
+  updateStatusDot(!paused);
+}
+
+function resetSim() {
+  clearInterval(simInterval);
+  clearInterval(spawnInterval);
+  running = false; paused = false;
+  clock = 0; taskIdCounter = 0; completedCount = 0;
+  totalWait = 0;
+  globalQueue = []; ganttLog = []; logEntries = [];
+  completedTasks = [];
+  readConfig();
+  initCores();
+  buildCoreCards();
+  updateStatusDot(false);
+  document.getElementById('runStatus').textContent = 'IDLE';
+  document.getElementById('clock-display').textContent = 'T = 0';
+  document.getElementById('pauseBtn').textContent = 'Pause';
+  document.getElementById('logEntries').innerHTML =
+    `<div class="log-entry"><span class="log-time">00:00</span><span class="log-msg">Scheduler reset</span></div>`;
+  document.getElementById('mCompleted').textContent = '0';
+  document.getElementById('mThroughput').textContent = '0.0';
+  document.getElementById('mWait').textContent = '0';
+  document.getElementById('mImbalance').textContent = '0%';
+  document.getElementById('globalQueue').innerHTML =
+    `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);padding:4px 0">Queue empty</div>`;
+  drawGantt();
+}
+
+function injectTask(silent = false) {
+  const t = makeTask();
+  globalQueue.push(t);
+  if (!silent) addLog(`Manual inject: ${t.name} (burst=${t.burst}, pri=${t.priority})`, 'admit');
+  if (!running) updateUI();
+}
+
+function injectBurst() {
+  for (let i = 0; i < 5; i++) {
+    const t = makeTask();
+    globalQueue.push(t);
+  }
+  addLog('Burst injection: 5 tasks added to queue', 'admit');
+  if (!running) updateUI();
+}
+
+function readConfig() {
+  NUM_CORES = +document.getElementById('coresSlider').value;
+  QUANTUM = +document.getElementById('quantumSlider').value;
+  SPAWN_RATE = +document.getElementById('rateSlider').value * 1000;
+  SIM_SPEED = +document.getElementById('speedSlider').value;
+  ALGORITHM = document.getElementById('algoSelect').value;
+}
+
+function updateStatusDot(active) {
+  const dot = document.getElementById('runDot');
+  dot.className = 'status-dot' + (active ? '' : ' idle');
+}
+
+// ─── Slider wiring ───────────────────────────────────────────
+document.getElementById('coresSlider').oninput = function () {
+  document.getElementById('coresVal').textContent = this.value;
+};
+document.getElementById('quantumSlider').oninput = function () {
+  document.getElementById('quantumVal').textContent = this.value;
+};
+document.getElementById('rateSlider').oninput = function () {
+  document.getElementById('rateVal').textContent = this.value + 's';
+};
+document.getElementById('speedSlider').oninput = function () {
+  const labels = ['','0.5x','1x','2x','4x','8x'];
+  document.getElementById('speedVal').textContent = labels[+this.value] || this.value + 'x';
+  if (running && !paused) {
+    clearInterval(simInterval);
+    SIM_SPEED = +this.value;
+    simInterval = setInterval(() => { if (!paused) tick(); }, TICK_MS());
+  }
+};
+document.getElementById('algoSelect').onchange = function () {
+  ALGORITHM = this.value;
+  const names = { rr:'ROUND ROBIN', ll:'LEAST LOADED', ws:'WORK STEALING', wrr:'WEIGHTED RR', pri:'PRIORITY' };
+  document.getElementById('algoBadge').textContent = names[ALGORITHM];
+  addLog('Algorithm changed to ' + names[ALGORITHM]);
+};
+
+// ─── Init ────────────────────────────────────────────────────
+readConfig();
+initCores();
+buildCoreCards();
+drawGantt();
+</script>
+</body>
+</html>
